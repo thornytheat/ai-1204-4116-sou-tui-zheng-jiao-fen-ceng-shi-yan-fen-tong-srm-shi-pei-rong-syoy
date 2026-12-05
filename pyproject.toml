@@ -1,0 +1,13 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ortho-layer-breaker"
+version = "0.1.0"
+description = "Search & recommendation orthogonal A/B hashing bucketer, SRM chi-square monitor, and automated circuit-rollback service"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+ortho-layer-breaker = "ortho_layer_breaker.cli:main"

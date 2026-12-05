@@ -1,0 +1,20 @@
+{
+  "description": "SRM healthy baseline check followed by severe traffic ratio mismatch triggering automated fallback rollback",
+  "healthy_check": {
+    "layer_id": "recall_layer",
+    "evaluated_ts": 1740001000,
+    "observed_counts": {
+      "control_ann_v1": 5032,
+      "treat_hnsw_dual": 4968
+    }
+  },
+  "imbalance_trip": {
+    "layer_id": "rank_layer",
+    "evaluated_ts": 1740001200,
+    "observed_counts": {
+      "control_gbdt_v4": 6420,
+      "treat_dcn_v2": 2480,
+      "treat_din_seq": 1100
+    }
+  }
+}

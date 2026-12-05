@@ -1,0 +1,157 @@
+{
+  "service": "ortho_layer_breaker",
+  "schema_version": "1.0",
+  "srm_defaults": {
+    "alpha": 0.001,
+    "min_sample_size": 200,
+    "consecutive_breaches_to_trip": 1,
+    "cooldown_seconds": 300,
+    "zero_exposure_instant_trip": true
+  },
+  "layers": [
+    {
+      "layer_id": "recall_layer",
+      "layer_name": "多路召回正交实验层",
+      "layer_salt": "recall-2026-q4-salt-a9",
+      "version": 1,
+      "effective_from": 1735689600,
+      "effective_to": 1767225600,
+      "fallback_arm_id": "control_ann_v1",
+      "arms": [
+        {
+          "arm_id": "control_ann_v1",
+          "arm_role": "control",
+          "log_weight": 0.0,
+          "target_ratio": 0.5,
+          "params": {
+            "top_k": 200,
+            "ef_search": 64
+          }
+        },
+        {
+          "arm_id": "treat_hnsw_dual",
+          "arm_role": "treatment",
+          "log_weight": 0.0,
+          "target_ratio": 0.5,
+          "params": {
+            "top_k": 240,
+            "ef_search": 96
+          }
+        }
+      ],
+      "targeting": {
+        "policy_id": "pol_recall_cn",
+        "holdout_ratio": 0.05,
+        "holdout_salt": "holdout-recall-01",
+        "rules": [
+          {
+            "field": "platform",
+            "op": "in",
+            "value": ["ios", "android", "web"]
+          },
+          {
+            "field": "region",
+            "op": "in",
+            "value": ["cn-east", "cn-north", "cn-south", "cn-west"]
+          }
+        ]
+      }
+    },
+    {
+      "layer_id": "rank_layer",
+      "layer_name": "精排打分模型正交实验层",
+      "layer_salt": "rank-2026-q4-salt-b7",
+      "version": 1,
+      "effective_from": 1735689600,
+      "effective_to": 1767225600,
+      "fallback_arm_id": "control_gbdt_v4",
+      "arms": [
+        {
+          "arm_id": "control_gbdt_v4",
+          "arm_role": "control",
+          "log_weight": 0.0,
+          "target_ratio": 0.5,
+          "params": {
+            "model_tag": "gbdt_ctr_v4"
+          }
+        },
+        {
+          "arm_id": "treat_dcn_v2",
+          "arm_role": "treatment",
+          "log_weight": -0.69314718,
+          "target_ratio": 0.25,
+          "params": {
+            "model_tag": "dcnv2_mtl_b1"
+          }
+        },
+        {
+          "arm_id": "treat_din_seq",
+          "arm_role": "treatment",
+          "log_weight": -0.69314718,
+          "target_ratio": 0.25,
+          "params": {
+            "model_tag": "din_seq_b2"
+          }
+        }
+      ],
+      "targeting": {
+        "policy_id": "pol_rank_mobile",
+        "holdout_ratio": 0.02,
+        "holdout_salt": "holdout-rank-02",
+        "rules": [
+          {
+            "field": "platform",
+            "op": "in",
+            "value": ["ios", "android"]
+          },
+          {
+            "field": "app_version",
+            "op": "semver_gte",
+            "value": "7.2.0"
+          }
+        ]
+      }
+    },
+    {
+      "layer_id": "rerank_layer",
+      "layer_name": "多样性重排正交实验层",
+      "layer_salt": "rerank-2026-q4-salt-c3",
+      "version": 1,
+      "effective_from": 1735689600,
+      "effective_to": 1767225600,
+      "fallback_arm_id": "control_mmr_03",
+      "arms": [
+        {
+          "arm_id": "control_mmr_03",
+          "arm_role": "control",
+          "log_weight": 0.69314718,
+          "target_ratio": 0.666667,
+          "params": {
+            "diversity_lambda": 0.3
+          }
+        },
+        {
+          "arm_id": "treat_dpp_05",
+          "arm_role": "treatment",
+          "log_weight": 0.0,
+          "target_ratio": 0.333333,
+          "params": {
+            "diversity_lambda": 0.5
+          }
+        }
+      ],
+      "targeting": {
+        "policy_id": "pol_rerank_all",
+        "holdout_ratio": 0.0,
+        "holdout_salt": "holdout-rerank-03",
+        "rules": [
+          {
+            "field": "scene",
+            "op": "in",
+            "value": ["search_main", "feed_home", "rec_detail"]
+          }
+        ]
+      }
+    }
+  ]
+}

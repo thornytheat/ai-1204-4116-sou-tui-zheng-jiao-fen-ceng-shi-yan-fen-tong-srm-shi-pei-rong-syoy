@@ -1,0 +1,13 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-18216}:8000"
+    environment:
+      ORTHO_DB_PATH: "${ORTHO_DB_PATH:-/tmp/ortho_layer_breaker.sqlite3}"
+      ORTHO_CONFIG_PATH: "/app/configs/ortho_layers.json"
+      ORTHO_HOST: "0.0.0.0"
+      ORTHO_PORT: "8000"
+    restart: unless-stopped

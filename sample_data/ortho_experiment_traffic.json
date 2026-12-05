@@ -1,0 +1,84 @@
+{
+  "description": "Normal multi-layer search & recommendation online traffic requests, exposures, and clicks",
+  "attr_window_sec": 1800,
+  "cutoff_ts": 1740005000,
+  "requests": [
+    {
+      "request_id": "req_srch_1001",
+      "unit_id": "user_cn_880101",
+      "request_ts": 1740000100,
+      "platform": "ios",
+      "region": "cn-east",
+      "scene": "search_main",
+      "app_version": "7.5.2",
+      "user_segment": "active_buyer"
+    },
+    {
+      "request_id": "req_srch_1002",
+      "unit_id": "user_cn_880102",
+      "request_ts": 1740000120,
+      "platform": "android",
+      "region": "cn-north",
+      "scene": "feed_home",
+      "app_version": "7.3.0",
+      "user_segment": "returning"
+    },
+    {
+      "request_id": "req_srch_1003",
+      "unit_id": "user_cn_880103",
+      "request_ts": 1740000145,
+      "platform": "web",
+      "region": "cn-south",
+      "scene": "search_main",
+      "app_version": "7.4.0",
+      "user_segment": "cold_start"
+    },
+    {
+      "request_id": "req_srch_1004",
+      "unit_id": "user_cn_880104",
+      "request_ts": 1740000180,
+      "platform": "ios",
+      "region": "cn-west",
+      "scene": "rec_detail",
+      "app_version": "7.1.9",
+      "user_segment": "active_buyer"
+    },
+    {
+      "request_id": "req_srch_1005",
+      "unit_id": "user_cn_880105",
+      "request_ts": 1740000210,
+      "platform": "android",
+      "region": "cn-east",
+      "scene": "search_main",
+      "app_version": "7.6.1",
+      "user_segment": "vip"
+    },
+    {
+      "request_id": "req_srch_1006",
+      "unit_id": "user_cn_880106",
+      "request_ts": 1740000240,
+      "platform": "ios",
+      "region": "cn-north",
+      "scene": "feed_home",
+      "app_version": "7.5.0",
+      "user_segment": "returning"
+    }
+  ],
+  "exposures": [
+    {"exposure_id": "exp_01", "unit_id": "user_cn_880101", "layer_id": "recall_layer", "arm_id": "control_ann_v1", "expose_ts": 1740000100},
+    {"exposure_id": "exp_02", "unit_id": "user_cn_880102", "layer_id": "recall_layer", "arm_id": "treat_hnsw_dual", "expose_ts": 1740000120},
+    {"exposure_id": "exp_03", "unit_id": "user_cn_880103", "layer_id": "recall_layer", "arm_id": "control_ann_v1", "expose_ts": 1740000145},
+    {"exposure_id": "exp_04", "unit_id": "user_cn_880105", "layer_id": "recall_layer", "arm_id": "treat_hnsw_dual", "expose_ts": 1740000210},
+    {"exposure_id": "exp_05", "unit_id": "user_cn_880101", "layer_id": "rank_layer", "arm_id": "control_gbdt_v4", "expose_ts": 1740000100},
+    {"exposure_id": "exp_06", "unit_id": "user_cn_880102", "layer_id": "rank_layer", "arm_id": "treat_dcn_v2", "expose_ts": 1740000120},
+    {"exposure_id": "exp_07", "unit_id": "user_cn_880105", "layer_id": "rank_layer", "arm_id": "treat_din_seq", "expose_ts": 1740000210},
+    {"exposure_id": "exp_08", "unit_id": "user_cn_880106", "layer_id": "rank_layer", "arm_id": "control_gbdt_v4", "expose_ts": 1740000240}
+  ],
+  "events": [
+    {"event_id": "clk_01", "unit_id": "user_cn_880101", "layer_id": "recall_layer", "event_ts": 1740000100, "event_type": "click", "value": 1.0},
+    {"event_id": "clk_02", "unit_id": "user_cn_880102", "layer_id": "recall_layer", "event_ts": 1740000420, "event_type": "click", "value": 1.0},
+    {"event_id": "conv_01", "unit_id": "user_cn_880102", "layer_id": "recall_layer", "event_ts": 1740000900, "event_type": "conversion", "value": 128.5},
+    {"event_id": "clk_03", "unit_id": "user_cn_880105", "layer_id": "rank_layer", "event_ts": 1740000610, "event_type": "click", "value": 1.0},
+    {"event_id": "conv_02", "unit_id": "user_cn_880106", "layer_id": "rank_layer", "event_ts": 1740001100, "event_type": "conversion", "value": 89.0}
+  ]
+}

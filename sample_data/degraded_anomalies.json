@@ -1,0 +1,71 @@
+{
+  "description": "Dirty and degraded scenario fixture exercising stale publishes, schedule overlaps, extreme log-weights, temporal leakage, and zero-exposure arms",
+  "stale_publish": {
+    "layer_id": "recall_layer",
+    "layer_name": "Stale Recall Update",
+    "layer_salt": "recall-stale-salt",
+    "expected_version": 0,
+    "effective_from": 1767225600,
+    "effective_to": 1770000000,
+    "fallback_arm_id": "control_ann_v1",
+    "arms": [
+      {"arm_id": "control_ann_v1", "arm_role": "control", "log_weight": 0.0, "target_ratio": 0.5},
+      {"arm_id": "treat_hnsw_dual", "arm_role": "treatment", "log_weight": 0.0, "target_ratio": 0.5}
+    ]
+  },
+  "overlapping_schedule_publish": {
+    "layer_id": "recall_layer",
+    "layer_name": "Overlapping Recall Window",
+    "layer_salt": "recall-overlap-salt",
+    "expected_version": 1,
+    "effective_from": 1745000000,
+    "effective_to": 1775000000,
+    "fallback_arm_id": "control_ann_v1",
+    "supersede_active": false,
+    "arms": [
+      {"arm_id": "control_ann_v1", "arm_role": "control", "log_weight": 0.0, "target_ratio": 0.5},
+      {"arm_id": "treat_hnsw_dual", "arm_role": "treatment", "log_weight": 0.0, "target_ratio": 0.5}
+    ]
+  },
+  "leakage_targeting_policy": {
+    "policy_id": "pol_leaky_outcome_filter",
+    "rules": [
+      {"field": "platform", "op": "eq", "value": "ios"},
+      {"field": "converted", "op": "eq", "value": true}
+    ]
+  },
+  "extreme_log_weight_layer": {
+    "layer_id": "coldstart_boost_layer",
+    "layer_name": "Coldstart Extreme Logit Layer",
+    "layer_salt": "coldstart-2026-salt",
+    "effective_from": 1735689600,
+    "effective_to": 1767225600,
+    "fallback_arm_id": "control_base",
+    "arms": [
+      {"arm_id": "control_base", "arm_role": "control", "log_weight": 1200.0, "target_ratio": 0.5},
+      {"arm_id": "treat_boost", "arm_role": "treatment", "log_weight": 1200.0, "target_ratio": 0.5},
+      {"arm_id": "treat_tiny", "arm_role": "treatment", "log_weight": -1200.0, "target_ratio": 0.0}
+    ],
+    "targeting": {}
+  },
+  "attr_window_sec": 600,
+  "cutoff_ts": 1740002000,
+  "leaky_exposures": [
+    {"exposure_id": "exp_valid_1", "unit_id": "u_leak_1", "layer_id": "recall_layer", "arm_id": "treat_hnsw_dual", "expose_ts": 1740001000},
+    {"exposure_id": "exp_future_cutoff", "unit_id": "u_leak_2", "layer_id": "recall_layer", "arm_id": "control_ann_v1", "expose_ts": 1740002050}
+  ],
+  "leaky_events": [
+    {"event_id": "evt_pre_exposure", "unit_id": "u_leak_1", "layer_id": "recall_layer", "event_ts": 1740000950, "event_type": "click", "value": 1.0},
+    {"event_id": "evt_valid_exact_start", "unit_id": "u_leak_1", "layer_id": "recall_layer", "event_ts": 1740001000, "event_type": "click", "value": 1.0},
+    {"event_id": "evt_exact_boundary_expired", "unit_id": "u_leak_1", "layer_id": "recall_layer", "event_ts": 1740001600, "event_type": "click", "value": 1.0},
+    {"event_id": "evt_after_cutoff", "unit_id": "u_leak_1", "layer_id": "recall_layer", "event_ts": 1740002100, "event_type": "conversion", "value": 50.0}
+  ],
+  "zero_exposure_srm": {
+    "layer_id": "recall_layer",
+    "evaluated_ts": 1740002200,
+    "observed_counts": {
+      "control_ann_v1": 1200,
+      "treat_hnsw_dual": 0
+    }
+  }
+}
