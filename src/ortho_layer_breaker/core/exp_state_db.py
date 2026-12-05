@@ -60,6 +60,24 @@ class CircuitBreakerStateError(OrthoLayerError):
     error_code = "CIRCUIT_BREAKER_STATE_ERROR"
 
 
+class TicketNotFoundError(OrthoLayerError):
+    """Raised when a decision ticket cannot be located by id or request id."""
+
+    error_code = "TICKET_NOT_FOUND"
+
+
+class ReplayIdentityConflictError(OrthoLayerError):
+    """Raised when a request id is replayed with a different traffic identity."""
+
+    error_code = "REPLAY_IDENTITY_CONFLICT"
+
+
+class TicketIntegrityError(OrthoLayerError):
+    """Raised when a persisted decision ticket fails its SHA-256 digest check."""
+
+    error_code = "TICKET_INTEGRITY_FAILURE"
+
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS layer_versions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -134,6 +152,54 @@ CREATE TABLE IF NOT EXISTS circuit_audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_circuit_audit_layer_ts
     ON circuit_audit_log (layer_id, created_ts DESC);
+
+CREATE TABLE IF NOT EXISTS exclusive_decision_tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id TEXT NOT NULL UNIQUE,
+    request_id TEXT NOT NULL UNIQUE,
+    unit_id TEXT NOT NULL,
+    request_ts INTEGER NOT NULL,
+    ticket_version INTEGER NOT NULL,
+    ticket_state TEXT NOT NULL,
+    identity_digest TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    ticket_digest TEXT NOT NULL,
+    created_ts INTEGER NOT NULL,
+    updated_ts INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_exclusive_tickets_request
+    ON exclusive_decision_tickets (request_id, created_ts DESC);
+
+CREATE TABLE IF NOT EXISTS experiment_withdrawals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    experiment_id TEXT NOT NULL UNIQUE,
+    layer_id TEXT NOT NULL,
+    arm_id TEXT NOT NULL,
+    withdrawn_ts INTEGER NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    digest TEXT NOT NULL,
+    created_ts INTEGER NOT NULL,
+    UNIQUE(layer_id, arm_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_experiment_withdrawals_layer
+    ON experiment_withdrawals (layer_id, withdrawn_ts DESC);
+
+CREATE TABLE IF NOT EXISTS exclusive_late_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id TEXT NOT NULL,
+    layer_id TEXT NOT NULL,
+    arm_id TEXT NOT NULL,
+    observed_ts INTEGER NOT NULL,
+    accepted INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    recorded_ts INTEGER NOT NULL,
+    UNIQUE(request_id, layer_id, arm_id, observed_ts)
+);
+
+CREATE INDEX IF NOT EXISTS idx_late_records_request
+    ON exclusive_late_records (request_id, id ASC);
 """
 
 

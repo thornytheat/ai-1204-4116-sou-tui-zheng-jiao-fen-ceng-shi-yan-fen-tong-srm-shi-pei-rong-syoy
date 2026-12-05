@@ -8,6 +8,30 @@
     "cooldown_seconds": 300,
     "zero_exposure_instant_trip": true
   },
+  "arbitration_policy": {
+    "stick_to_existing_exposure": true,
+    "allow_replacement_switch": true,
+    "min_replacement_coverage": 0.0
+  },
+  "exclusivity_rules": [
+    {
+      "rule_id": "rerank_vs_rank_budget",
+      "description": "精排模型实验与多样性重排新臂互斥：同一请求不得同时命中两个大改版臂",
+      "max_coexisting": 1,
+      "members": [
+        {"layer_id": "rank_layer", "arm_id": "treat_din_seq"},
+        {"layer_id": "rerank_layer", "arm_id": "treat_dpp_05"}
+      ],
+      "compatible_replacements": [
+        {"layer_id": "rerank_layer", "arm_id": "control_mmr_03"}
+      ],
+      "coverage": [
+        {"layer_id": "rank_layer", "arm_id": "treat_din_seq", "value": 0.9},
+        {"layer_id": "rerank_layer", "arm_id": "treat_dpp_05", "value": 0.6},
+        {"layer_id": "rerank_layer", "arm_id": "control_mmr_03", "value": 0.7}
+      ]
+    }
+  ],
   "layers": [
     {
       "layer_id": "recall_layer",

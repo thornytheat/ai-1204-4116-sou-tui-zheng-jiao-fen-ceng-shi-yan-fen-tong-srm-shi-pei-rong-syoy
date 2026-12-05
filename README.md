@@ -8,6 +8,7 @@
 
 面向搜索与推荐在线多阶段链路（多路召回、精排打分、多样性重排），接收在线流量请求与正交实验层分桶配置版本，产出无流量污染的实验分流决策单与 SRM 熔断切换记录：
 
+- **互斥实验决策单**：同一请求在多层正交实验中逐层独立命中，若命中互斥规则内不可共存的实验臂，则在单份决策单内逐层裁定（保留已有曝光 / 改投同层兼容未曝光臂 / 抑制低覆盖臂），确保同一请求不会同时放行互斥实验。
 - **正交层版本治理**：SQLite WAL 持久化实验层配置版本，强校验生效时间窗半开区间 `[effective_from, effective_to)` 不重叠与乐观锁版本递增，阻止并发陈旧发布覆盖。
 - **加盐正交哈希分桶**：各实验层独立加盐 SHA-256 哈希映射，采用 log-sum-exp 数值稳定权重归一化，并以 `config_hash` 为键实时失效分桶缓存。
 - **无泄漏定向过滤**：在分桶前完成平台、地域、场景、客户端语义版本与确定性 holdout 判定，拒绝引用曝光后结果字段。
@@ -24,7 +25,8 @@
 - `src/ortho_layer_breaker/srm_chisq_monitor/`：卡方拟合优度 SRM 检测与零曝光安全兜底
 - `src/ortho_layer_breaker/circuit_rollback_switch/`：SRM 熔断状态机与实验层自动回切执行器
 - `src/ortho_layer_breaker/exp_verdict_ledger/`：分流决策单与哈希链熔断审计账本
-- `src/ortho_layer_breaker/cli.py`：命令行工具（`demo` / `degraded` / `publish-layer` / `route` / `check-srm` / `verdicts`）
+- `src/ortho_layer_breaker/exclusive_ticket/`：多层互斥实验决策单组装、逐层冲突裁定、实验撤回墓碑与幂等重试/补算守卫
+- `src/ortho_layer_breaker/cli.py`：命令行工具（`demo` / `degraded` / `exclusive-demo` / `publish-layer` / `route` / `exclusive-route` / `check-srm` / `verdicts` / `withdraw-experiment` / `exclusive-ticket`）
 - `src/ortho_layer_breaker/api.py`：基于 `ThreadingHTTPServer` 的纯标准库 JSON HTTP API
 - `configs/ortho_layers.json`：默认三层正交实验引导配置（召回层 / 精排层 / 重排层）
 - `sample_data/`：正常流量、SRM 失配回切与降级异常夹具
@@ -39,6 +41,7 @@
 ```bash
 PYTHONPATH=src python3 -m ortho_layer_breaker.cli demo
 PYTHONPATH=src python3 -m ortho_layer_breaker.cli degraded
+PYTHONPATH=src python3 -m ortho_layer_breaker.cli exclusive-demo
 ```
 
 ### 2. 启动 HTTP 服务

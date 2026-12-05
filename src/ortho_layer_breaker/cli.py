@@ -16,6 +16,11 @@ from ortho_layer_breaker.core.exp_state_db import (
     TargetingLeakageError,
     read_json_file,
 )
+from ortho_layer_breaker.exclusive_ticket.contracts import (
+    LateObservation,
+    LateRecordCommand,
+    WithdrawExperimentCommand,
+)
 from ortho_layer_breaker.layer_config_registry.contracts import (
     BucketArmSpec,
     PublishLayerCommand,
@@ -220,6 +225,170 @@ def run_degraded_scenario(db_path: str | Path | None = None) -> dict[str, Any]:
             temp_ctx.cleanup()
 
 
+def run_exclusive_scenario(db_path: str | Path | None = None) -> dict[str, Any]:
+    """Exercise mutually-exclusive tickets, exposure-preserving arbitration, tombstones, and replay."""
+    temp_ctx = tempfile.TemporaryDirectory() if db_path is None else None
+    resolved_db = Path(temp_ctx.name) / "exclusive.sqlite3" if temp_ctx is not None else Path(db_path)
+    try:
+        runtime = ExpBreakerRuntime(db_path=resolved_db, config_path=_default_config_path())
+        traffic_fixture = read_json_file(_sample_data_path("exclusive_experiments.json"))
+
+        # 1. Find a unit whose natural cross-layer bucket assignment triggers the exclusivity rule.
+        targets = traffic_fixture["target_requests"]
+        conflicting = None
+        suppressed_any = False
+        for req_raw in targets:
+            req = TrafficRoutingRequest.from_dict(req_raw)
+            outcome = runtime.exclusive.build_ticket(req)
+            assignments = outcome.ticket.assignments
+            if any(item.status != "ACTIVE" for item in assignments):
+                conflicting = outcome
+                suppressed_any = True
+                break
+        if conflicting is None:
+            conflicting = runtime.exclusive.build_ticket(
+                TrafficRoutingRequest.from_dict(targets[0])
+            )
+
+        ticket = conflicting.ticket
+        active_pairs = {
+            item.layer_id: item.arm_id
+            for item in ticket.assignments
+            if item.status == "ACTIVE"
+        }
+        rule_member_pairs = [
+            rule for rule in runtime.exclusive.rules()
+            if sum(1 for key in rule.member_keys() if key[0] in active_pairs) > rule.max_coexisting
+        ]
+
+        # 2. Existing exposure preservation: re-ticket with an exposed arm forced into the rule.
+        exposed_outcome = None
+        for rule in runtime.exclusive.rules():
+            for ref in rule.members:
+                candidate_req = TrafficRoutingRequest(
+                    request_id=f"exposed_probe_{ref.arm_id}",
+                    unit_id=traffic_fixture["exposure_probe_unit"],
+                    request_ts=int(traffic_fixture["exposure_probe_ts"]),
+                    platform="ios",
+                    region="cn-east",
+                    scene="search_main",
+                    app_version="7.5.0",
+                )
+                exposed_outcome = runtime.exclusive.build_ticket(
+                    candidate_req, exposed_refs=(ref,)
+                )
+                break
+            break
+
+        # 3. Withdraw a conflicting experiment, then prove it never enters a later ticket.
+        withdraw_cfg = traffic_fixture["withdraw"]
+        withdrawal = runtime.exclusive.withdraw_experiment(
+            WithdrawExperimentCommand(
+                layer_id=withdraw_cfg["layer_id"],
+                arm_id=withdraw_cfg["arm_id"],
+                withdrawn_ts=int(withdraw_cfg["withdrawn_ts"]),
+                reason=withdraw_cfg.get("reason", "manual_withdrawal"),
+            )
+        )
+
+        original_req = TrafficRoutingRequest.from_dict(targets[0])
+        post_withdraw = runtime.exclusive.build_ticket(
+            TrafficRoutingRequest(
+                request_id=f"{original_req.request_id}_post_withdraw",
+                unit_id=original_req.unit_id,
+                request_ts=int(withdraw_cfg["withdrawn_ts"]) + 10,
+                platform=original_req.platform,
+                region=original_req.region,
+                scene=original_req.scene,
+                app_version=original_req.app_version,
+                layer_ids=original_req.layer_ids,
+            )
+        )
+        withdrawn_active = any(
+            item.arm_id == withdraw_cfg["arm_id"]
+            and item.layer_id == withdraw_cfg["layer_id"]
+            and item.status == "ACTIVE"
+            for item in post_withdraw.ticket.assignments
+        )
+
+        # 4. Late record naming the withdrawn experiment must be rejected.
+        late = runtime.exclusive.record_late_arrivals(
+            LateRecordCommand(
+                request_id=ticket.request_id,
+                observations=(
+                    LateObservation(
+                        layer_id=withdraw_cfg["layer_id"],
+                        arm_id=withdraw_cfg["arm_id"],
+                        observed_ts=int(withdraw_cfg["late_observed_ts"]),
+                    ),
+                ),
+                recorded_ts=int(withdraw_cfg["late_recorded_ts"]),
+            )
+        )
+
+        # 5. Retry the same request id must replay the same ticket version and combination.
+        original_req = TrafficRoutingRequest.from_dict(targets[0])
+        retry = runtime.exclusive.build_ticket(
+            TrafficRoutingRequest(
+                request_id=ticket.request_id,
+                unit_id=ticket.unit_id,
+                request_ts=ticket.request_ts,
+                platform=original_req.platform,
+                region=original_req.region,
+                scene=original_req.scene,
+                app_version=original_req.app_version,
+                layer_ids=original_req.layer_ids,
+            )
+        )
+        replay_same = retry.replay and retry.ticket.ticket_digest == ticket.ticket_digest
+
+        integrity_ok, ticket_count = runtime.exclusive.verify_ticket_integrity()
+        return {
+            "scenario": "exclusive",
+            "journal_mode": runtime.db.journal_mode(),
+            "rules": [rule.rule_id for rule in runtime.exclusive.rules()],
+            "conflict_ticket": {
+                "request_id": ticket.request_id,
+                "ticket_version": ticket.ticket_version,
+                "active_combinations": active_pairs,
+                "assignments": [item.to_dict() for item in ticket.assignments],
+                "suppressed_any": suppressed_any,
+                "rule_conflicts": [rule.rule_id for rule in rule_member_pairs],
+            },
+            "exposure_preserved": {
+                "active_combinations": (
+                    {
+                        item.layer_id: item.arm_id
+                        for item in exposed_outcome.ticket.active_decisions()
+                    }
+                    if exposed_outcome
+                    else {}
+                ),
+                "decisions": (
+                    [item.to_dict() for item in exposed_outcome.ticket.assignments]
+                    if exposed_outcome
+                    else []
+                ),
+            },
+            "withdrawal": withdrawal.to_dict(),
+            "post_withdraw_active_excluded": not withdrawn_active,
+            "late_record": {
+                "ticket_version_changed": late.ticket_version_changed,
+                "accepted": [item.to_dict() for item in late.accepted],
+                "rejected": [
+                    {"ref": ref.to_dict(), "reason": reason}
+                    for ref, reason in late.rejected
+                ],
+            },
+            "retry_replay_same_ticket": replay_same,
+            "ticket_integrity_verified": integrity_ok,
+            "ticket_count": ticket_count,
+        }
+    finally:
+        if temp_ctx is not None:
+            temp_ctx.cleanup()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ortho-layer-breaker",
@@ -231,6 +400,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("demo", help="Run clean end-to-end routing + SRM auto-rollback demo")
     sub.add_parser("degraded", help="Run degraded anomaly suite verifying all defensive guards")
+    sub.add_parser(
+        "exclusive-demo",
+        help="Run mutually-exclusive decision-ticket demo (arbitration, tombstones, replay)",
+    )
 
     pub = sub.add_parser("publish-layer", help="Publish a layer version from a JSON file")
     pub.add_argument("--payload", required=True, help="Path to layer publish JSON file")
@@ -243,6 +416,27 @@ def build_parser() -> argparse.ArgumentParser:
     route.add_argument("--region", default="cn-east")
     route.add_argument("--scene", default="search_main")
     route.add_argument("--app-version", default="7.5.0")
+
+    excl = sub.add_parser(
+        "exclusive-route",
+        help="Build a mutually-exclusive decision ticket for a request (idempotent by request id)",
+    )
+    excl.add_argument("--request-id", required=True)
+    excl.add_argument("--unit-id", required=True)
+    excl.add_argument("--request-ts", type=int, default=1740000000)
+    excl.add_argument("--platform", default="ios")
+    excl.add_argument("--region", default="cn-east")
+    excl.add_argument("--scene", default="search_main")
+    excl.add_argument("--app-version", default="7.5.0")
+
+    wd = sub.add_parser("withdraw-experiment", help="Permanently withdraw a layer/arm experiment")
+    wd.add_argument("--layer-id", required=True)
+    wd.add_argument("--arm-id", required=True)
+    wd.add_argument("--withdrawn-ts", type=int, default=0)
+    wd.add_argument("--reason", default="manual_withdrawal")
+
+    tk = sub.add_parser("exclusive-ticket", help="Inspect a persisted decision ticket")
+    tk.add_argument("--request-id", required=True)
 
     srm = sub.add_parser("check-srm", help="Evaluate SRM for a layer and optionally trip rollback")
     srm.add_argument("--layer-id", required=True)
@@ -267,6 +461,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "degraded":
         print(json.dumps(run_degraded_scenario(db_path=args.db), ensure_ascii=False, indent=2))
         return 0
+    if args.command == "exclusive-demo":
+        print(json.dumps(run_exclusive_scenario(db_path=args.db), ensure_ascii=False, indent=2))
+        return 0
 
     db_path = args.db or "/tmp/ortho_layer_breaker_cli.sqlite3"
     runtime = ExpBreakerRuntime(db_path=db_path, config_path=args.config)
@@ -289,6 +486,46 @@ def main(argv: list[str] | None = None) -> int:
         )
         decision = runtime.bucketer.route_request(req)
         print(json.dumps(decision.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "exclusive-route":
+        req = TrafficRoutingRequest(
+            request_id=args.request_id,
+            unit_id=args.unit_id,
+            request_ts=args.request_ts,
+            platform=args.platform,
+            region=args.region,
+            scene=args.scene,
+            app_version=args.app_version,
+        )
+        outcome = runtime.exclusive.build_ticket(req)
+        payload = {
+            "created": outcome.created,
+            "replay": outcome.replay,
+            "ticket": outcome.ticket.to_dict(),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "withdraw-experiment":
+        record = runtime.exclusive.withdraw_experiment(
+            WithdrawExperimentCommand(
+                layer_id=args.layer_id,
+                arm_id=args.arm_id,
+                withdrawn_ts=args.withdrawn_ts,
+                reason=args.reason,
+            )
+        )
+        print(json.dumps(record.to_dict(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "exclusive-ticket":
+        ticket = runtime.exclusive.get_ticket(args.request_id)
+        payload = {
+            "ticket": ticket.to_dict(),
+            "late_records": runtime.exclusive.list_late_records(args.request_id),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "check-srm":

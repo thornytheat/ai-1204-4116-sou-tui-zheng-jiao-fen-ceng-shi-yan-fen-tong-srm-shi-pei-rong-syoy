@@ -20,11 +20,23 @@ from ortho_layer_breaker.core.exp_state_db import (
     InvalidTrafficPayloadError,
     LayerNotFoundError,
     OrthoLayerError,
+    ReplayIdentityConflictError,
     ScheduleOverlapConflictError,
     StaleVersionConflictError,
     TargetingLeakageError,
+    TicketIntegrityError,
+    TicketNotFoundError,
+    read_json_file,
 )
 from ortho_layer_breaker.exp_verdict_ledger.service import ExpVerdictLedgerService
+from ortho_layer_breaker.exclusive_ticket.contracts import (
+    ArbitrationPolicy,
+    ExperimentRef,
+    ExclusivityRule,
+    LateRecordCommand,
+    WithdrawExperimentCommand,
+)
+from ortho_layer_breaker.exclusive_ticket.service import ExclusiveTicketService
 from ortho_layer_breaker.exposure_window_join.service import ExposureWindowJoinService
 from ortho_layer_breaker.layer_config_registry.service import LayerConfigRegistryService
 from ortho_layer_breaker.ortho_hash_bucketer.contracts import TrafficRoutingRequest
@@ -37,6 +49,11 @@ API_ROUTES_CATALOG = [
     {"method": "GET", "path": "/routes", "description": "List available JSON HTTP endpoints"},
     {"method": "POST", "path": "/api/layers/publish", "description": "Publish versioned orthogonal layer config"},
     {"method": "POST", "path": "/api/route", "description": "Route online request across orthogonal layers"},
+    {"method": "POST", "path": "/api/exclusive/route", "description": "Build mutually-exclusive decision ticket for a request"},
+    {"method": "POST", "path": "/api/exclusive/backfill", "description": "Backfill a tombstone-safe ticket without rewriting an existing one"},
+    {"method": "POST", "path": "/api/exclusive/late-records", "description": "Screen late-arriving layer records against tombstones"},
+    {"method": "POST", "path": "/api/exclusive/withdraw", "description": "Permanently withdraw an experiment (tombstone)"},
+    {"method": "GET", "path": "/api/exclusive/ticket", "description": "Query a decision ticket and withdrawal tombstones"},
     {"method": "POST", "path": "/api/srm/evaluate", "description": "Evaluate SRM and optionally trip fallback switch"},
     {"method": "GET", "path": "/api/verdicts", "description": "Query routing verdicts and hash-chained trip audits"},
 ]
@@ -70,8 +87,21 @@ class ExpBreakerRuntime:
             ledger=self.ledger,
             policy=breaker_policy,
         )
+        self.exclusive = ExclusiveTicketService(self.db, self.registry)
         if config_path is not None and Path(config_path).is_file():
+            raw_config = read_json_file(config_path)
             self.registry.bootstrap_from_config_file(config_path)
+            self._configure_exclusivity(raw_config)
+
+    def _configure_exclusivity(self, raw_config: dict[str, Any]) -> None:
+        """Load exclusivity rules from the bootstrap config file, if present."""
+        raw_rules = raw_config.get("exclusivity_rules") or []
+        if raw_rules:
+            rules = tuple(ExclusivityRule.from_dict(item) for item in raw_rules)
+            self.exclusive.configure_exclusivity(rules)
+        policy_raw = raw_config.get("arbitration_policy")
+        if policy_raw:
+            self.exclusive.configure_policy(ArbitrationPolicy.from_dict(policy_raw))
 
 
 def _decode_json_body(body_bytes: bytes) -> dict[str, Any]:
@@ -87,12 +117,22 @@ def _decode_json_body(body_bytes: bytes) -> dict[str, Any]:
 
 
 def _error_status(exc: OrthoLayerError) -> int:
-    if isinstance(exc, (ScheduleOverlapConflictError, StaleVersionConflictError, CircuitBreakerStateError)):
+    if isinstance(
+        exc,
+        (
+            ScheduleOverlapConflictError,
+            StaleVersionConflictError,
+            CircuitBreakerStateError,
+            ReplayIdentityConflictError,
+        ),
+    ):
         return HTTPStatus.CONFLICT
-    if isinstance(exc, LayerNotFoundError):
+    if isinstance(exc, (LayerNotFoundError, TicketNotFoundError)):
         return HTTPStatus.NOT_FOUND
     if isinstance(exc, (InvalidTrafficPayloadError, TargetingLeakageError)):
         return HTTPStatus.BAD_REQUEST
+    if isinstance(exc, TicketIntegrityError):
+        return HTTPStatus.CONFLICT
     return HTTPStatus.INTERNAL_SERVER_ERROR
 
 
@@ -147,6 +187,85 @@ def dispatch_exp_api(
             return int(HTTPStatus.OK), {
                 "decision": decision.to_dict(),
                 "cache_stats": runtime.bucketer.cache_stats().to_dict(),
+            }
+
+        if verb == "POST" and path == "/api/exclusive/route":
+            payload = _decode_json_body(body_bytes)
+            if "request_id" not in payload or "unit_id" not in payload:
+                raise InvalidTrafficPayloadError(
+                    "exclusive route payload requires request_id and unit_id"
+                )
+            req = TrafficRoutingRequest.from_dict(payload)
+            exposed_refs = tuple(
+                ExperimentRef.from_dict(item) for item in payload.get("exposed_refs", [])
+            )
+            outcome = runtime.exclusive.build_ticket(
+                req, exposed_refs=exposed_refs, now_ts=int(payload.get("created_ts", 0))
+            )
+            return int(HTTPStatus.OK), {
+                "created": outcome.created,
+                "replay": outcome.replay,
+                "ticket": outcome.ticket.to_dict(),
+                "exclusivity_rules": [rule.to_dict() for rule in runtime.exclusive.rules()],
+            }
+
+        if verb == "POST" and path == "/api/exclusive/backfill":
+            payload = _decode_json_body(body_bytes)
+            if "request_id" not in payload or "unit_id" not in payload:
+                raise InvalidTrafficPayloadError(
+                    "exclusive backfill payload requires request_id and unit_id"
+                )
+            req = TrafficRoutingRequest.from_dict(payload)
+            outcome = runtime.exclusive.backfill_ticket(
+                req,
+                exposed_refs=tuple(
+                    ExperimentRef.from_dict(item) for item in payload.get("exposed_refs", [])
+                ),
+                now_ts=int(payload.get("created_ts", 0)),
+            )
+            return int(HTTPStatus.OK), {
+                "created": outcome.created,
+                "replay": outcome.replay,
+                "ticket": outcome.ticket.to_dict(),
+            }
+
+        if verb == "POST" and path == "/api/exclusive/late-records":
+            payload = _decode_json_body(body_bytes)
+            if "request_id" not in payload:
+                raise InvalidTrafficPayloadError("late-records payload requires request_id")
+            command = LateRecordCommand.from_dict(payload)
+            outcome = runtime.exclusive.record_late_arrivals(command)
+            return int(HTTPStatus.OK), {
+                "ticket_version_changed": outcome.ticket_version_changed,
+                "accepted": [item.to_dict() for item in outcome.accepted],
+                "rejected": [
+                    {"ref": ref.to_dict(), "reason": reason}
+                    for ref, reason in outcome.rejected
+                ],
+                "ticket": outcome.ticket.to_dict(),
+            }
+
+        if verb == "POST" and path == "/api/exclusive/withdraw":
+            payload = _decode_json_body(body_bytes)
+            command = WithdrawExperimentCommand.from_dict(payload)
+            record = runtime.exclusive.withdraw_experiment(command)
+            return int(HTTPStatus.CREATED), {
+                "status": "withdrawn",
+                "withdrawal": record.to_dict(),
+            }
+
+        if verb == "GET" and path == "/api/exclusive/ticket":
+            request_id = query.get("request_id", [None])[0]
+            if not request_id:
+                raise InvalidTrafficPayloadError("ticket query requires request_id")
+            ticket = runtime.exclusive.get_ticket(request_id)
+            return int(HTTPStatus.OK), {
+                "ticket": ticket.to_dict(),
+                "late_records": runtime.exclusive.list_late_records(request_id),
+                "withdrawals": [
+                    item.to_dict() for item in runtime.exclusive.withdrawals()
+                ],
+                "rules": [rule.to_dict() for rule in runtime.exclusive.rules()],
             }
 
         if verb == "POST" and path == "/api/srm/evaluate":

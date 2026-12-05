@@ -16,6 +16,7 @@
 | M5 | `srm_chisq_monitor` | 纯标准库不完全伽马卡方拟合优度 SRM 检验、零曝光与空实验组安全兜底 | `src/ortho_layer_breaker/srm_chisq_monitor/contracts.py`、`src/ortho_layer_breaker/srm_chisq_monitor/chisq_goodness_evaluator.py`、`src/ortho_layer_breaker/srm_chisq_monitor/service.py` | `tests/test_srm_chisq_monitor.py` |
 | M6 | `circuit_rollback_switch` | SQLite WAL 持久化 SRM 自动熔断状态机、冷却期守卫与实验层回切执行 | `src/ortho_layer_breaker/circuit_rollback_switch/contracts.py`、`src/ortho_layer_breaker/circuit_rollback_switch/breaker_state_machine.py`、`src/ortho_layer_breaker/circuit_rollback_switch/service.py` | `tests/test_circuit_rollback_switch.py` |
 | M7 | `exp_verdict_ledger` | 分流决策单幂等落盘、SHA-256 哈希链熔断审计与跨层健康汇总 | `src/ortho_layer_breaker/exp_verdict_ledger/contracts.py`、`src/ortho_layer_breaker/exp_verdict_ledger/verdict_audit_store.py`、`src/ortho_layer_breaker/exp_verdict_ledger/service.py` | `tests/test_exp_verdict_ledger.py` |
+| M8 | `exclusive_ticket` | 同请求唯一互斥实验决策单、逐层冲突裁定、实验撤回墓碑、晚到记录筛查、幂等重试与墓碑安全补算 | `src/ortho_layer_breaker/exclusive_ticket/contracts.py`、`src/ortho_layer_breaker/exclusive_ticket/arbiter.py`、`src/ortho_layer_breaker/exclusive_ticket/ticket_store.py`、`src/ortho_layer_breaker/exclusive_ticket/service.py` | `tests/test_exclusive_ticket.py` |
 
 ## 深度登记表
 
@@ -28,10 +29,14 @@
 | TRAP-42 | 先点击后曝光与未来转化穿越 | 通过二分定位最后因果曝光强制 `event_ts >= expose_ts`，并按水位 `cutoff_ts` 剔除未来曝光与未来转化事件 | `src/ortho_layer_breaker/exposure_window_join/window_attribution_joiner.py:28` | `tests/test_exposure_window_join.py::TestExposureWindowJoin::test_trap_42_rejects_pre_exposure_and_future_cutoff_leakage` |
 | TRAP-43 | 零曝光组与全零流量指标除零崩溃 | 卡方 SRM 检测对空配置、全零流量返回有限安全状态，对预期正权重但零曝光实验组无 NaN/除零并标记 `CRITICAL_ZERO_EXPOSURE` | `src/ortho_layer_breaker/srm_chisq_monitor/chisq_goodness_evaluator.py:80` | `tests/test_srm_chisq_monitor.py::TestSrmChisqMonitor::test_trap_43_zero_exposure_arm_flagged_without_nan` `tests/test_srm_chisq_monitor.py::TestSrmChisqMonitor::test_trap_43_zero_traffic_and_empty_config_safe_defaults` |
 | TRAP-54 | 配置更新或熔断回切后分桶缓存陈旧 | 分桶缓存以 `(layer_id, unit_id, config_hash)` 建键并在 `sync_layer_hash` 检测到摘要变更时整层驱逐旧缓存，确保回切实时生效 | `src/ortho_layer_breaker/ortho_hash_bucketer/salted_hash_allocator.py:88` | `tests/test_ortho_hash_bucketer.py::TestOrthoHashBucketer::test_trap_54_config_hash_cache_invalidation_on_version_update` `tests/test_ortho_hash_bucketer.py::TestOrthoHashBucketer::test_trap_54_cache_invalidation_on_circuit_rollback` |
+| TRAP-55 | 逐层分桶放行互斥实验 | 在逐层命中后以 `ExclusivityRule.max_coexisting` 组装唯一互斥决策单，按「撤回墓碑 > 已有曝光保留 > 未曝光兼容改投 > 覆盖值保留/抑制」顺序裁定，保证同请求不共存互斥臂 | `src/ortho_layer_breaker/exclusive_ticket/arbiter.py:187` | `tests/test_exclusive_ticket.py::TestExclusiveTicketService::test_rule_suppresses_lower_coverage_when_no_replacement` `tests/test_exclusive_ticket.py::TestExclusiveTicketService::test_existing_exposure_preserved_over_coverage` `tests/test_exclusive_ticket.py::TestExclusiveTicketService::test_compatible_replacement_retains_more_experiments` |
+| TRAP-56 | 撤回实验被晚到记录或补算复活 | 撤回写入 `experiment_withdrawals` 不可变墓碑；晚到记录先比对墓碑，凡命中撤回实验一律拒绝；补算不覆盖既有决策单且强制排除墓碑，撤回不可恢复 | `src/ortho_layer_breaker/exclusive_ticket/arbiter.py:317` | `tests/test_exclusive_ticket.py::TestExclusiveTicketService::test_late_record_naming_withdrawn_experiment_is_rejected` `tests/test_exclusive_ticket.py::TestExclusiveTicketService::test_withdrawn_experiment_never_enters_later_tickets` `tests/test_exclusive_ticket.py::TestExclusiveTicketService::test_backfill_never_restores_withdrawn_and_never_rewrites_existing` |
+| TRAP-57 | 相同请求重试生成第二份决策单 | `request_id` 在 `exclusive_decision_tickets` 上唯一，重试命中既有单直接返回原 `ticket_version` 与臂组合；身份摘要不一致则抛 `REPLAY_IDENTITY_CONFLICT` | `src/ortho_layer_breaker/exclusive_ticket/ticket_store.py:182` | `tests/test_exclusive_ticket.py::TestExclusiveTicketService::test_same_request_retry_reuses_single_ticket_version_and_combination` `tests/test_exclusive_ticket.py::TestExclusiveTicketService::test_replay_with_different_unit_identity_is_rejected` |
 
 ## 跨模块状态传播验证
 
 1. `srm_chisq_monitor`（M5）检测到实验层流量比例失配或零曝光异常；
 2. `circuit_rollback_switch`（M6）在 SQLite WAL 持久化 `TRIPPED_FALLBACK` 状态，并调用 `layer_config_registry`（M1）原子发布新的兜底对照组版本与全新 `config_hash`；
 3. `ortho_hash_bucketer`（M2）在后续在线请求中感知新 `config_hash`，立即失效旧缓存并将流量切换至兜底对照组；
-4. `exp_verdict_ledger`（M7）同时留存哈希链熔断切换记录与熔断态分流决策单，端到端由 `tests/test_e2e_breaker.py` 覆盖验证。
+4. `exp_verdict_ledger`（M7）同时留存哈希链熔断切换记录与熔断态分流决策单，端到端由 `tests/test_e2e_breaker.py` 覆盖验证；
+5. `exclusive_ticket`（M8）消费 M2 的逐层分桶结果与 M1 的层版本，组装同请求唯一互斥决策单：命中互斥规则的臂按「已曝光保留 → 兼容改投 → 覆盖值」裁定，撤回墓碑（`experiment_withdrawals`）绝对排除，重试与补算均不可复活，端到端由 `tests/test_e2e_breaker.py::TestE2EOrthoLayerBreaker::test_cli_exclusive_scenario_resolves_conflicts_and_tombstones` 覆盖验证。

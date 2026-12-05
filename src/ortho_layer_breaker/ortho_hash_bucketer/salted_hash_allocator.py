@@ -74,6 +74,22 @@ def select_arm_by_fraction(
     return selected, distribution
 
 
+def rank_arm_alternatives_by_fraction(
+    arms: tuple[BucketArmSpec, ...],
+    hash_fraction: float,
+) -> tuple[BucketArmSpec, ...]:
+    """Return every arm ranked starting from the natural bucket assignment.
+
+    The head of the ranking is exactly what ``select_arm_by_fraction`` would choose, so a
+    caller that takes the head never diverges from deterministic bucketing. The tail supplies
+    the compatible replacement arms an exclusivity arbiter may fall back to for this unit
+    without re-hashing or re-salting the layer.
+    """
+    selected, _ = select_arm_by_fraction(arms, hash_fraction)
+    index = next((i for i, arm in enumerate(arms) if arm.arm_id == selected.arm_id), 0)
+    return tuple(arms[(index + offset) % len(arms)] for offset in range(len(arms)))
+
+
 class ConfigHashBucketCache:
     """TRAP-54: LRU cache strictly partitioned and invalidated by layer config_hash."""
 

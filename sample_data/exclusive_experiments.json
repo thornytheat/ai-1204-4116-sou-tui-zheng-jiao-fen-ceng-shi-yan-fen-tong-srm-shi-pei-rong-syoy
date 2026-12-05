@@ -1,0 +1,23 @@
+{
+  "description": "Mutually-exclusive experiment arbitration fixture: cross-layer conflicts, exposure preservation, withdrawal tombstones, and replay-safe retries",
+  "target_requests": [
+    {"request_id": "excl_req_01", "unit_id": "user_conf_24", "request_ts": 1740000100, "platform": "ios", "region": "cn-east", "scene": "search_main", "app_version": "7.5.2", "layer_ids": ["rank_layer", "rerank_layer"]},
+    {"request_id": "excl_req_02", "unit_id": "user_conf_32", "request_ts": 1740000120, "platform": "ios", "region": "cn-east", "scene": "search_main", "app_version": "7.5.2", "layer_ids": ["rank_layer", "rerank_layer"]},
+    {"request_id": "excl_req_03", "unit_id": "user_conf_39", "request_ts": 1740000145, "platform": "ios", "region": "cn-east", "scene": "search_main", "app_version": "7.5.2", "layer_ids": ["rank_layer", "rerank_layer"]},
+    {"request_id": "excl_req_04", "unit_id": "user_conf_45", "request_ts": 1740000180, "platform": "ios", "region": "cn-east", "scene": "search_main", "app_version": "7.5.2", "layer_ids": ["rank_layer", "rerank_layer"]},
+    {"request_id": "excl_req_05", "unit_id": "user_excl_770105", "request_ts": 1740000210, "platform": "ios", "region": "cn-east", "scene": "feed_home", "app_version": "7.5.4", "layer_ids": ["rank_layer", "rerank_layer"]},
+    {"request_id": "excl_req_06", "unit_id": "user_excl_770106", "request_ts": 1740000240, "platform": "android", "region": "cn-north", "scene": "search_main", "app_version": "7.3.9", "layer_ids": ["rank_layer", "rerank_layer"]},
+    {"request_id": "excl_req_07", "unit_id": "user_excl_770107", "request_ts": 1740000270, "platform": "ios", "region": "cn-west", "scene": "rec_detail", "app_version": "7.6.0", "layer_ids": ["rank_layer", "rerank_layer"]},
+    {"request_id": "excl_req_08", "unit_id": "user_excl_770108", "request_ts": 1740000300, "platform": "android", "region": "cn-south", "scene": "feed_home", "app_version": "7.5.1", "layer_ids": ["rank_layer", "rerank_layer"]}
+  ],
+  "exposure_probe_unit": "user_conf_24",
+  "exposure_probe_ts": 1740000100,
+  "withdraw": {
+    "layer_id": "rerank_layer",
+    "arm_id": "treat_dpp_05",
+    "withdrawn_ts": 1740000400,
+    "reason": "safety_regression_rollback",
+    "late_observed_ts": 1740000420,
+    "late_recorded_ts": 1740000500
+  }
+}

@@ -8,7 +8,11 @@ import tempfile
 import unittest
 
 from ortho_layer_breaker.api import ExpBreakerRuntime, dispatch_exp_api
-from ortho_layer_breaker.cli import run_degraded_scenario, run_demo_scenario
+from ortho_layer_breaker.cli import (
+    run_degraded_scenario,
+    run_demo_scenario,
+    run_exclusive_scenario,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -187,6 +191,110 @@ class TestE2EOrthoLayerBreaker(unittest.TestCase):
         self.assertEqual(report["trap_43_zero_exposure_status"], "CRITICAL_ZERO_EXPOSURE")
         self.assertEqual(report["trap_43_zero_traffic_status"], "ZERO_TRAFFIC")
         self.assertTrue(report["audit_chain_verified"])
+
+    def test_cli_exclusive_scenario_resolves_conflicts_and_tombstones(self) -> None:
+        report = run_exclusive_scenario()
+        self.assertEqual(report["scenario"], "exclusive")
+        self.assertTrue(report["conflict_ticket"]["suppressed_any"])
+        self.assertIn("rerank_vs_rank_budget", report["rules"])
+        self.assertTrue(report["post_withdraw_active_excluded"])
+        self.assertEqual(len(report["late_record"]["rejected"]), 1)
+        self.assertIn("WITHDRAWN", report["late_record"]["rejected"][0]["reason"])
+        self.assertFalse(report["late_record"]["ticket_version_changed"])
+        self.assertTrue(report["retry_replay_same_ticket"])
+        self.assertTrue(report["ticket_integrity_verified"])
+
+    def test_api_exclusive_route_replay_and_withdrawal_flow(self) -> None:
+        payload = {
+            "request_id": "api_excl_1",
+            "unit_id": "api_unit_1",
+            "request_ts": 1740000100,
+            "platform": "ios",
+            "region": "cn-east",
+            "scene": "search_main",
+            "app_version": "7.5.2",
+            "layer_ids": ["rank_layer", "rerank_layer"],
+        }
+        status, body = dispatch_exp_api(
+            self.runtime, "POST", "/api/exclusive/route", json.dumps(payload).encode("utf-8")
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(body["created"])
+        ticket = body["ticket"]
+        self.assertEqual(len(ticket["active_combinations"]), 2)
+
+        retried_status, retried_body = dispatch_exp_api(
+            self.runtime,
+            "POST",
+            "/api/exclusive/route",
+            json.dumps({**payload, "request_ts": 1740000900}).encode("utf-8"),
+        )
+        self.assertEqual(retried_status, 200)
+        self.assertFalse(retried_body["created"])
+        self.assertTrue(retried_body["replay"])
+        self.assertEqual(retried_body["ticket"]["ticket_version"], ticket["ticket_version"])
+        self.assertEqual(
+            retried_body["ticket"]["ticket_digest"], ticket["ticket_digest"]
+        )
+
+        withdraw_status, withdraw_body = dispatch_exp_api(
+            self.runtime,
+            "POST",
+            "/api/exclusive/withdraw",
+            json.dumps(
+                {"layer_id": "rerank_layer", "arm_id": "treat_dpp_05", "withdrawn_ts": 1740000200}
+            ).encode("utf-8"),
+        )
+        self.assertEqual(withdraw_status, 201)
+        self.assertEqual(withdraw_body["status"], "withdrawn")
+
+        late_status, late_body = dispatch_exp_api(
+            self.runtime,
+            "POST",
+            "/api/exclusive/late-records",
+            json.dumps(
+                {
+                    "request_id": "api_excl_1",
+                    "observations": [
+                        {"layer_id": "rerank_layer", "arm_id": "treat_dpp_05", "observed_ts": 1740000300}
+                    ],
+                    "recorded_ts": 1740000400,
+                }
+            ).encode("utf-8"),
+        )
+        self.assertEqual(late_status, 200)
+        self.assertEqual(len(late_body["accepted"]), 0)
+        self.assertEqual(len(late_body["rejected"]), 1)
+        self.assertFalse(late_body["ticket_version_changed"])
+
+        get_status, get_body = dispatch_exp_api(
+            self.runtime, "GET", "/api/exclusive/ticket?request_id=api_excl_1"
+        )
+        self.assertEqual(get_status, 200)
+        self.assertEqual(get_body["ticket"]["ticket_version"], 1)
+        self.assertEqual(len(get_body["late_records"]), 1)
+
+        missing_status, missing_body = dispatch_exp_api(
+            self.runtime, "GET", "/api/exclusive/ticket?request_id=missing"
+        )
+        self.assertEqual(missing_status, 404)
+        self.assertEqual(missing_body["error_code"], "TICKET_NOT_FOUND")
+
+    def test_api_exclusive_identity_spoof_returns_409(self) -> None:
+        base = {
+            "request_id": "api_spoof_1",
+            "unit_id": "api_spoof_unit_a",
+            "request_ts": 1740000100,
+        }
+        dispatch_exp_api(self.runtime, "POST", "/api/exclusive/route", json.dumps(base).encode("utf-8"))
+        status, body = dispatch_exp_api(
+            self.runtime,
+            "POST",
+            "/api/exclusive/route",
+            json.dumps({**base, "unit_id": "api_spoof_unit_b"}).encode("utf-8"),
+        )
+        self.assertEqual(status, 409)
+        self.assertEqual(body["error_code"], "REPLAY_IDENTITY_CONFLICT")
 
 
 if __name__ == "__main__":
